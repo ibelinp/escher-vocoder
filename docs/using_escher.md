@@ -64,6 +64,11 @@ When a signal ends, the receiver holds its lock for a second or two, as it may b
 only a fade, and gives silence by itself. Do not add a mute that acts on a short drop in
 signal: in weak, fading signals that takes away words.
 
+The speech is 16 kHz, so it stops at 8 kHz. A program may widen it afterwards
+with a bandwidth extension, such as the one in Opus that RADE V2 uses. In a first
+blind listening test with Escher's output (one listener, 20 pairs, strong to weak
+and fading signals) it made no clear difference, so the library does not do it.
+
 ## Receiving from an FM radio's loudspeaker
 
 `escher_rx_audio` takes the radio's loudspeaker or headphone audio at 24 kHz, at
