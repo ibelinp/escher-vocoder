@@ -212,15 +212,52 @@ static float dot(const float *restrict a, const float *restrict b, int n) {
 }
 #endif
 
+#if defined(__AVX2__) && defined(__FMA__)
+#include <immintrin.h>
+static inline float hsum8(__m256 v) {
+    __m128 a = _mm_add_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
+    a = _mm_add_ps(a, _mm_movehl_ps(a, a));
+    return _mm_cvtss_f32(_mm_add_ss(a, _mm_shuffle_ps(a, a, 1)));
+}
+static void dot4(const float *W, const float *x, float *r, int n) {
+    __m256 s[4][2];
+    for (int k = 0; k < 4; k++) s[k][0] = s[k][1] = _mm256_setzero_ps();
+    int i = 0;
+    for (; i + 15 < n; i += 16) {
+        __m256 x0 = _mm256_loadu_ps(x + i), x1 = _mm256_loadu_ps(x + i + 8);
+#pragma GCC unroll 4
+        for (int k = 0; k < 4; k++) {
+            const float *w = W + (size_t)k * n + i;
+            s[k][0] = _mm256_fmadd_ps(_mm256_loadu_ps(w), x0, s[k][0]);
+            s[k][1] = _mm256_fmadd_ps(_mm256_loadu_ps(w + 8), x1, s[k][1]);
+        }
+    }
+    for (int k = 0; k < 4; k++) {
+        float t = hsum8(_mm256_add_ps(s[k][0], s[k][1]));
+        for (int j = i; j < n; j++) t += W[(size_t)k * n + j] * x[j];
+        r[k] = t;
+    }
+}
+#define HAVE_DOT4 1
+#endif
+
 /* y = W x + b (or y += W x when b is NULL) */
 static void matvec(const float *W, const float *b, const float *x, float *y, int out, int in) {
-    for (int o = 0; o < out; o++) y[o] = (b ? b[o] : y[o]) + dot(W + (size_t)o * in, x, in);
+    int o = 0;
+#ifdef HAVE_DOT4
+    for (; o + 3 < out; o += 4) { float r[4]; dot4(W + (size_t)o * in, x, r, in); for (int k = 0; k < 4; k++) y[o + k] = (b ? b[o + k] : y[o + k]) + r[k]; }
+#endif
+    for (; o < out; o++) y[o] = (b ? b[o] : y[o]) + dot(W + (size_t)o * in, x, in);
 }
 
 /* The same for n vectors. Each row of W is read once for all of them: W does
  * not fit the processor's cache, and fetching it is what takes the time. */
 static void matvecs(const float *W, const float *b, const float *x, float *y, int out, int in, int n) {
-    for (int o = 0; o < out; o++) for (int j = 0; j < n; j++) y[(size_t)j * out + o] = b[o] + dot(W + (size_t)o * in, x + (size_t)j * in, in);
+    int o = 0;
+#ifdef HAVE_DOT4
+    for (; o + 3 < out; o += 4) for (int j = 0; j < n; j++) { float r[4]; dot4(W + (size_t)o * in, x + (size_t)j * in, r, in); for (int k = 0; k < 4; k++) y[(size_t)j * out + o + k] = b[o + k] + r[k]; }
+#endif
+    for (; o < out; o++) for (int j = 0; j < n; j++) y[(size_t)j * out + o] = b[o] + dot(W + (size_t)o * in, x + (size_t)j * in, in);
 }
 
 static void layernorm(const float *w, const float *b, const float *x, float *y, int n) {
